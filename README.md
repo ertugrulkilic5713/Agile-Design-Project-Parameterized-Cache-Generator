@@ -102,7 +102,7 @@ make APP=asm/bench/wcheck.s POLICY=wt WAYS=2 REPLACEMENT=random SEED=7 MEMLATENC
 | `LINESIZE`    | `16`         | Bytes per cache line                                 |
 | `WAYS`        | `1`          | Ways per set                                         |
 | `REPLACEMENT` | `rr`         | `rr`, `plru`, or `random`                      |
-| `SEED`        | `1`          | Nonzero random replacement seed for the 16 bit LFSR                      |
+| `SEED`        | `1`          | Nonzero random replacement seed for the 16 bit LFSR  |
 | `MEMLATENCY`  | `0`          | Extra delay per backing-memory transaction in cycles |
 | `MEMBYTES`    | `16384`      | Main memory data size in bytes                       |
 | `OUTDIR`      | `generated`  | RTL output directory                                 |
@@ -181,8 +181,6 @@ Capacity, line size, word size, beat size, and associativity must be powers of t
 
 Write-through requires `memBeatBytes == wordBytes`. The Wildcat adapter additionally requires 32-bit addresses and 4-byte words/beats. `MEMLATENCY` must be nonnegative and `MEMBYTES` a positive power of two.
 
-`DirectMappedReadCache` is a compatibility entry point for one-way configurations. Despite its historical name, it uses the shared implementation and supports stores.
-
 ## Behavior and design choices
 
 ### Blocking controller and synchronous storage
@@ -233,11 +231,9 @@ Here, an **allocating miss** is any load miss or a write-back store miss. A writ
 
 `fire` means `valid && ready`. The cache asserts `req.ready` only in `sIdle`, so it cannot accept another request during a miss, memory write, or stalled CPU response. `stat.hit` or `stat.miss` pulses during `sCompare`, once per lookup, rather than once per waiting cycle.
 
-For a hit, the synchronous lookup begins when the request is accepted; the response can transfer in the following compare cycle. A miss adds address handshakes, data beats, any memory stalls, and a final response cycle. The dirty-eviction and refill paths execute sequentially. These core timings exclude the Wildcat adapter and CPU stalls.
-
 ### Storage and datapath hardware
 
-Each way contains one `SyncReadMem(numSets, tagBits)` for tags and one `SyncReadMem(numSets, lineBits)` for whole cache lines. All ways read the same set in parallel. One tag comparator per way produces a hit vector; an OR reduction detects a hit and a priority encoder selects the hit way. Another priority encoder selects the lowest-index invalid way before the configured replacement policy is consulted.
+Each way contains one `SyncReadMem(numSets, tagBits)` for tags and one `SyncReadMem(numSets, lineBits)` for whole cache lines. All ways read the same set in parallel. One tag comparator per way produces a hit vector, an OR reduction detects a hit and a priority encoder selects the hit way. Another priority encoder selects the lowest-index invalid way before the configured replacement policy is consulted.
 
 The selected way feeds tag and line multiplexers. A word multiplexer selects the CPU response word from the line. For a store, byte-level multiplexers merge `writeData` into that word according to `writeMask`, then reassemble the line. Store hits and refills use the same write port in each way, with the write enable selecting only the target way. Tags are written when a refill installs a line.
 
@@ -255,7 +251,7 @@ For the common **4 KiB, 16-byte line, four-way, 32-bit address** configuration:
 | Eviction register / refill buffer | 128 bits each                                                      |
 | Memory beats per line             | Four 32-bit beats                                                  |
 
-These are logical storage sizes, excluding request/control registers and combinational logic. `SyncReadMem` describes synchronous storage; the synthesis flow determines its physical mapping. Actual RAM blocks, SRAM macros, flip-flops, area, and timing must be read from the generated design's synthesis reports. For write-through, dirty bits remain false and synthesis may remove unused write-back storage and logic.
+These are logical storage sizes, excluding request/control registers and combinational logic. `SyncReadMem` describes synchronous storage, the synthesis flow determines its physical mapping. Actual RAM blocks, SRAM macros, flip-flops, area, and timing must be read from the generated design's synthesis reports. For write-through, dirty bits remain false.
 
 ### Write policies
 
@@ -348,7 +344,7 @@ For four ways, this uses **one 16-bit LFSR for the whole cache**, rather than st
 
 #### Hardware selected at elaboration
 
-The replacement-policy match is evaluated when generating hardware. Only the selected policy's metadata and logic are instantiated: round-robin pointers, PLRU state and tree logic, or the LFSR. A one-way configuration bypasses all three and selects way zero directly. Increasing associativity adds parallel tag comparisons and wider way-selection muxes even when total data capacity stays constant.
+The replacement-policy match is evaluated when generating hardware. Only the selected policy's metadata and logic are instantiated: round-robin pointers, PLRU state and tree logic, or the LFSR. A one-way configuration bypasses all three and selects way zero directly.
 
 ### Memory protocol
 
@@ -390,7 +386,8 @@ sRefillReq, sRefillWait, sRespond
 The [host decoder](integration/UART_TB/stats.py) computes differences between snapshots and handles 32-bit counter wraparound. Its test checks state order against the canonical cache enum. Keep the FPGA image and decoder on the same frame format when changing telemetry.
 
 ## Cache Adapter
-CacheAdapter connects standalone cache to Wildcat's PipeCon bus, utilizing 
+
+CacheAdapter connects standalone cache to Wildcat's PipeCon bus, utilizing
 it same interface with a wraper that "wires" memory requests to our cache.
 
 ![Cache adapter block diagram](images/adapter.svg)
@@ -399,8 +396,8 @@ The adapter has two sides, CPU and Memory side which are controlled by an FSM.
 
 The CPU side toggles between two states, `cpuIdle` and `cpuWait`. In idle,
 PipeCon can send `rd` or `wr` to the adapter, which then is forwarded to the
-cache. This then goes to the wait state. From here, it stays in state until 
-the cache responds with an `ack` pulse, which means that the request has been 
+cache. This then goes to the wait state. From here, it stays in state until
+the cache responds with an `ack` pulse, which means that the request has been
 digested and the adapter responds with that.
 
 In the Memory FSM, it starts in `memIdle` which handles write requests before
@@ -419,7 +416,6 @@ datasets, stepping through individual memory accesses to visualize independent
 response and request transactions, and comparing cache performance across
 different workloads.
 
-
 ## Setup
 
 ```bash
@@ -429,12 +425,13 @@ make run
 ```
 
 All dependencies are vendored!
+
 - GLFW
 - ImGui
 - ImPlot
 
 Configuration can be loaded to a locally hosted virtual simulated environment
-that occupies port 9000. Any issues, please: 
+that occupies port 9000. Any issues, please:
 
 ```bash
 lsof -i :9000
@@ -455,16 +452,16 @@ GUI is subdivided into two main areas:
 Supports cache config:
 **Any numerical argument value as shown in the table are valid as long as it is a power of two.
 
-| `CacheConfig` field | Default | Available values |
-| --- | --- | --- |
-| `capacityBytes` | `4096` | `{1024, 2048, 4096, 8192, 16384, 32768, 65536}` |
-| `addrWidth` | `32` | `{16, 32, 64}` |
-| `lineBytes` | `16` | `{4, 8, 16, 32, 64, 128}` |
-| `wordBytes` | `4` | `{1, 2, 4, 8}` |
-| `memBeatBytes` | `4` | `{1, 2, 4, 8, 16}` |
-| `writePolicy` | `WriteBack` | `WriteThrough`, `WriteBack` |
-| `numWays` | `1` | `{1, 2, 4, 8, 16}` |
-| `replacementPolicy` | `RoundRobin` | `PLRU`, `LRU` |
+| `CacheConfig` field | Default        | Available values                                  |
+| --------------------- | -------------- | ------------------------------------------------- |
+| `capacityBytes`     | `4096`       | `{1024, 2048, 4096, 8192, 16384, 32768, 65536}` |
+| `addrWidth`         | `32`         | `{16, 32, 64}`                                  |
+| `lineBytes`         | `16`         | `{4, 8, 16, 32, 64, 128}`                       |
+| `wordBytes`         | `4`          | `{1, 2, 4, 8}`                                  |
+| `memBeatBytes`      | `4`          | `{1, 2, 4, 8, 16}`                              |
+| `writePolicy`       | `WriteBack`  | `WriteThrough`, `WriteBack`                   |
+| `numWays`           | `1`          | `{1, 2, 4, 8, 16}`                              |
+| `replacementPolicy` | `RoundRobin` | `PLRU`, `LRU`                                 |
 
 **FPGA hardware implementation pending due to uart communication**.
 
@@ -508,6 +505,7 @@ It displays:
 - Cache hit or misses(red and green)
 
 ## Comparison
+
 Compare statistics from several configs. Internally graphs and compares
 runs with the same config but with different testbenches.
 
@@ -515,15 +513,15 @@ Graphs hit rate and latency over time metrics. Also notes average latency,
 average hit rate, and total time to complete each testbench.
 
 ## AI Utilization for Visualizer
+
 AI was uses to create the [cache-visualizer/data_sets/testbench_requests](cache-visualizer/data_sets/testbench_requests)
-under specific guidelines regarding what problems they should tackle within the 
+under specific guidelines regarding what problems they should tackle within the
 cache. AI was also used to create the [cache-visualizer/Makefile](cache-visualizer/Makefile)
-as there are particular ways to vendor glfw for different platforms. It was 
-also used to architect the architecture around which the locally hosted 
+as there are particular ways to vendor glfw for different platforms. It was
+also used to establish the architecture around which the locally hosted
 cache server was made with, to both facilitate request and response transactions
 while maintaining steady connection - additionally some optimizations were
 hinted towards by AI as even 1-2 requests could take a second to recieve a response.
-
 
 ## Repository layout
 
