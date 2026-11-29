@@ -523,6 +523,23 @@ cache server was made with, to both facilitate request and response transactions
 while maintaining steady connection - additionally some optimizations were
 hinted towards by AI as even 1-2 requests could take a second to recieve a response.
 
+## AI disclosure
+
+AI assistants (Claude) were used as a supporting tool during this project, in the following ways:
+
+#### Theory / Architecture:
+
+Understanding the existing system. We used AI to inspect and explain the memory transactions between the Wildcat core and its scratchpad memory (the PipeCon protocol). This gave us the initial guidance for designing the cache adapter that sits between the core and the memory.
+Reviewing our design. The FSM, ASM chart and datapath were drawn by us; AI was used to cross-check them and point out missing cases.
+Brainstorming and concept discussion. Later in the project we used AI to discuss replacement policies (tree-based pseudo-LRU, an LFSR for the random policy), as well as hardware-utilization and timing trade-offs of the different configurations.
+
+#### Code:
+
+Initial drafts of some modules (cache, memory latency model, performance counters, UART telemetry, parts of the write-policy logic and its tests) were produced with AI assistance and subsequently reworked by the team. Host-side tooling. The UART receiver script on the host (stats.py) was extended with AI assistance to parse the statistics frames sent by the FPGA and compute derived metrics.
+Some of the assembly benchmarks that target specific cache parameters (e.g. conflict and sweep patterns) were written with AI assistance.
+
+All generated material was reviewed, tested and, where necessary, corrected by the team; the design decisions, the verification strategy and the measurements are our own.
+
 ## Repository layout
 
 | Path                                                            | Contents                                                                                 |
