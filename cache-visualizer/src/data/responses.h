@@ -55,40 +55,105 @@ namespace Data {
 		u64 stall_cycles;
 	};
 
-	inline std::vector<Response> parse_response_file(
+	inline bool save_responses(
+		const std::string& path,
+		const std::vector<Response>& responses
+	) {
+		std::ofstream file(path);
+
+		if (!file.is_open())
+			return false;
+
+		file << "status,way,data,latency,timestamp,evict_addr\n";
+
+		for (const auto& resp : responses) {
+			file
+				<< static_cast<unsigned>(resp.status) << ","
+				<< static_cast<unsigned>(resp.way) << ","
+				<< resp.data << ","
+				<< resp.latency << ","
+				<< resp.timestamp << ","
+				<< resp.evict_addr << "\n";
+		}
+
+		return file.good();
+	}
+
+	inline std::vector<Response> parse_responses(
 		const std::string& path
 	) {
 		std::ifstream file(path);
 
-		if (!file.is_open()) {
-			throw std::runtime_error("Failed to open response file: " + path);
-		}
-
-		u32 status, way, data, latency, evictAddr;
-		u64 timestamp;
+		if (!file.is_open())
+			throw std::runtime_error(
+				"Could not open response file: " + path
+			);
 
 		std::vector<Response> responses;
 
-		while (file >> std::hex
-					>> status
-					>> way
-					>> data
-					>> latency
-					>> timestamp
-					>> evictAddr) {
+		std::string line;
 
-			responses.push_back(Response{
-				.status = static_cast<u8>(status),
-				.way = static_cast<u8>(way),
-				.data = data,
-				.latency = static_cast<u16>(latency),
-				.timestamp = timestamp,
-				.evict_addr = evictAddr
-			});
-		}
+		// Skip header.
+		std::getline(file, line);
 
-		if (!file.eof()) {
-			throw std::runtime_error("Malformed response file");
+		usize line_number = 1;
+
+		while (std::getline(file, line)) {
+			line_number++;
+
+			if (line.empty())
+				continue;
+
+			std::stringstream ss(line);
+			std::string value;
+
+			std::vector<std::string> fields;
+
+			while (std::getline(ss, value, ','))
+				fields.push_back(value);
+
+			if (fields.size() != 6) {
+				throw std::runtime_error(
+					"Invalid response at line " +
+					std::to_string(line_number)
+				);
+			}
+
+			try {
+				Response resp{};
+
+				resp.status = static_cast<decltype(resp.status)>(
+					std::stoul(fields[0])
+				);
+
+				resp.way = static_cast<decltype(resp.way)>(
+					std::stoul(fields[1])
+				);
+
+				resp.data = static_cast<decltype(resp.data)>(
+					std::stoul(fields[2])
+				);
+
+				resp.latency = static_cast<decltype(resp.latency)>(
+					std::stoull(fields[3])
+				);
+
+				resp.timestamp = static_cast<decltype(resp.timestamp)>(
+					std::stoull(fields[4])
+				);
+
+				resp.evict_addr = static_cast<decltype(resp.evict_addr)>(
+					std::stoul(fields[5])
+				);
+
+				responses.push_back(resp);
+			}
+			catch (const std::exception&) {
+				throw std::runtime_error(
+					"Invalid response value at line " +
+					std::to_string(line_number)
+				);
+			}
 		}
 
 		return responses;

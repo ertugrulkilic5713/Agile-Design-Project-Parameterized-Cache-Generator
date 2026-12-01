@@ -6,6 +6,7 @@
 #include <csignal>
 #include <mutex>
 #include <unistd.h>
+#include "data/test_case.h"
 
 void calculate_stats(TestCase& tc);
 
@@ -17,6 +18,26 @@ Application::Application(void) :
 {
 	// default intiialization
 	cache_visual_.configure(cache_config_.get_config());
+
+	auto saved_test_cases = Data::load_test_cases(
+		"data_sets/testbench_requests",
+		"data_sets/testbench_response"
+	);
+
+	for (auto& tc : saved_test_cases) {
+		calculate_stats(tc);
+		all_test_cases_.push_back(std::move(tc));
+	}
+
+    comparison_.load_saved_test_cases(
+        cache_config_.get_config(),
+        all_test_cases_
+    );
+
+	printf(
+		"Loaded %zu saved test cases\n",
+		all_test_cases_.size()
+	);
 }
 
 Application::~Application(void) {
@@ -28,6 +49,7 @@ Application::~Application(void) {
 void Application::update_control_panel() {
 	ControlEvents e = controls_.consume_events();
 	if (e.run) {
+		statistics_.reset();
 		running_test_case_ = true;
 		current_running_transaction_ = 0;
 	}
@@ -118,6 +140,9 @@ void Application::run_test_case_from_testbench(
     const CacheConfig& config
 ) {
     TestCase tc;
+	const std::string test_name =
+		std::filesystem::path(path).stem().string();
+	tc.name = test_name;
 
     // Parse workload before starting hardware.
     tc.req = Data::parse_workload_file(path);
@@ -192,6 +217,24 @@ void Application::run_test_case_from_testbench(
         waitpid(simulator_pid, nullptr, 0);
 
         simulator_pid = -1;
+
+		// Save responses.
+		const std::string response_path =
+			"data_sets/testbench_response/" +
+			test_name + ".csv";
+
+		if (!Data::save_test_case(tc, response_path)) {
+			fprintf(
+				stderr,
+				"Failed to save testcase: %s\n",
+				response_path.c_str()
+			);
+		} else {
+			printf(
+				"Saved testcase: %s\n",
+				response_path.c_str()
+			);
+		}
 
         // Publish completed testcase.
         {
@@ -322,10 +365,10 @@ void Application::render() {
 
 		// performance information if needed
 		// more indepth look or something
-		// if (ImGui::BeginTabItem("Performance")) { 
-		// 	ImGui::TextDisabled("Performance - not implemented yet");
-		// 	ImGui::EndTabItem();
-		// }
+		if (ImGui::BeginTabItem("Test Cases")) { 
+			render_test_cases();
+			ImGui::EndTabItem();
+		}
 
 		// can compare between different configs with saves test samples
 		if (ImGui::BeginTabItem("Comparison")) { 
@@ -407,5 +450,90 @@ void calculate_stats(TestCase& tc) {
     // Handle empty testcase
     if (tc.resp.empty()) {
         tc.min_latency_ns = 0;
+    }
+}
+
+// late addition adding test cases
+void Application::render_test_cases() {
+    ImGui::Text("Test Cases");
+
+    ImGui::SameLine();
+
+    ImGui::TextDisabled(
+        "%zu loaded",
+        all_test_cases_.size()
+    );
+
+    ImGui::Separator();
+
+    if (ImGui::BeginTable(
+        "TestCases",
+        5,
+        ImGuiTableFlags_Borders |
+        ImGuiTableFlags_RowBg |
+        ImGuiTableFlags_Resizable
+    )) {
+        ImGui::TableSetupColumn("Name");
+        ImGui::TableSetupColumn("Requests");
+        ImGui::TableSetupColumn("Hit Rate");
+        ImGui::TableSetupColumn("Avg Latency");
+        ImGui::TableSetupColumn("Action");
+
+        ImGui::TableHeadersRow();
+
+        for (usize i = 0; i < all_test_cases_.size(); ++i) {
+            const auto& tc = all_test_cases_[i];
+
+            ImGui::PushID(static_cast<int>(i));
+
+            ImGui::TableNextRow();
+
+            ImGui::TableNextColumn();
+            ImGui::Text("%s", tc.name.c_str());
+
+            ImGui::TableNextColumn();
+            ImGui::Text("%zu", tc.req.size());
+
+            ImGui::TableNextColumn();
+            ImGui::Text("%.2f%%", tc.hit_rate());
+
+            ImGui::TableNextColumn();
+            ImGui::Text("%.2f ns", tc.avg_latency_ns());
+
+            ImGui::TableNextColumn();
+
+            if (ImGui::SmallButton("Select")) {
+                idx_test_case_ = i;
+
+                running_test_case_ = false;
+                current_running_transaction_ = 0;
+
+                cache_visual_.reset();
+                cache_visual_.configure(
+                    cache_config_.get_config()
+                );
+
+                statistics_.reset(); // If available.
+            }
+
+            ImGui::SameLine();
+
+            if (ImGui::SmallButton("Replay")) {
+                idx_test_case_ = i;
+
+                current_running_transaction_ = 0;
+
+                cache_visual_.reset();
+                cache_visual_.configure(
+                    cache_config_.get_config()
+                );
+
+                running_test_case_ = true;
+            }
+
+            ImGui::PopID();
+        }
+
+        ImGui::EndTable();
     }
 }

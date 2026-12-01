@@ -5,30 +5,69 @@
 #include <algorithm>
 #include <cstdio>
 #include <limits>
+#include "../../helpers.h"
+
+CacheComparison::CacheComparison() {
+    show_overview_ = true;
+    show_hit_rate_ = true;
+    show_latency_ = true;
+    show_execution_time_ = true;
+
+    load_csv_results("../config-results");
+}
 
 void CacheComparison::clear() {
     runs_.clear();
 }
 
 void CacheComparison::render() {
-	render_toolbar();
+    render_toolbar();
 
-	ImGui::Separator();
-	ImGui::BeginChild("ComparisonDatasets", ImVec2(0,0), false);
+    ImGui::Separator();
 
-	if (runs_.empty()) {
+    ImGui::BeginChild(
+        "ComparisonDatasets",
+        ImVec2(0, 0),
+        false
+    );
+
+    // Default CSV comparison dashboard.
+    if (!csv_runs_.empty()) {
+        render_overview();
+        ImGui::Separator();
+    }
+
+    // CSV loading errors.
+    if (!csv_load_errors_.empty()) {
+        if (ImGui::TreeNode("CSV Loading Errors")) {
+            for (const auto& error : csv_load_errors_) {
+                ImGui::TextColored(
+                    ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
+                    "%s",
+                    error.c_str()
+                );
+            }
+
+            ImGui::TreePop();
+        }
+    }
+
+    // Existing live configurations.
+    if (runs_.empty() && csv_runs_.empty()) {
         ImGui::Spacing();
         ImGui::TextDisabled("No datasets available.");
-        ImGui::TextDisabled("Run a cache benchmark to populate comparisons.");
-	}
+        ImGui::TextDisabled(
+            "Run a cache benchmark to populate comparisons."
+        );
+    }
 
-	usize idx = 0;
-	for (const auto& run : runs_) {
-		render_run(run, idx);
-		idx++;
-	}
+    usize idx = 0;
 
-	ImGui::EndChild();
+    for (const auto& run : runs_) {
+        render_run(run, idx++);
+    }
+
+    ImGui::EndChild();
 }
 
 void CacheComparison::render_toolbar() {
@@ -50,6 +89,12 @@ void CacheComparison::render_toolbar() {
     if (ImGui::SmallButton("Clear")) {
         clear();
     }
+
+	ImGui::TextDisabled(
+		"%zu benchmark runs | %zu configurations",
+		csv_runs_.size(),
+		runs_.size()
+	);
 }
 
 void CacheComparison::render_hit_rate_graph(
@@ -64,7 +109,7 @@ void CacheComparison::render_hit_rate_graph(
     ImPlot::SetupAxes("Request", "Hit Rate (%)");
 
     ImPlot::SetupAxisLimits(
-        ImAxis_Y1, 0.0, 150.0, ImGuiCond_Always
+        ImAxis_Y1, -10.0, 110.0, ImGuiCond_Always
     );
 
     for (usize d = 0; d < run.datasets.size(); d++) {
@@ -203,10 +248,10 @@ void CacheComparison::render_run(
     ImGui::SameLine();
     ImGui::Text("%.2f ns", run.avg_latency_ns());
 
-    ImGui::SameLine();
-    ImGui::TextDisabled("Total Time");
-    ImGui::SameLine();
-    ImGui::Text("%.3f ms", run.total_time_ns() / 1e6);
+    // ImGui::SameLine();
+    // ImGui::TextDisabled("Total Time");
+    // ImGui::SameLine();
+    // ImGui::Text("%.3f ms", run.total_time_ns() / 1e6);
 
 
 	// for loading config to configuration panel 
@@ -285,3 +330,271 @@ bool CacheComparison::add_data_set(
 
     return true;
 }
+
+bool CacheComparison::load_csv_file(
+    const std::string& path,
+    const std::string& name
+) {
+    std::ifstream file(path);
+
+    if (!file.is_open()) {
+        csv_load_errors_.push_back("Could not open: " + path);
+        return false;
+    }
+
+    std::string line;
+
+    // Read header.
+    if (!std::getline(file, line)) {
+        csv_load_errors_.push_back("Empty CSV: " + path);
+        return false;
+    }
+
+    auto headers = split_csv_line(line);
+
+    for (auto& header : headers)
+        header = trim(header);
+
+    // Remove UTF-8 BOM.
+    if (!headers.empty() && headers[0].size() >= 3 &&
+        static_cast<unsigned char>(headers[0][0]) == 0xEF &&
+        static_cast<unsigned char>(headers[0][1]) == 0xBB &&
+        static_cast<unsigned char>(headers[0][2]) == 0xBF) {
+        headers[0].erase(0, 3);
+    }
+
+    // Build column lookup.
+    std::unordered_map<std::string, usize> columns;
+
+    for (usize i = 0; i < headers.size(); i++)
+        columns[headers[i]] = i;
+
+    // Validate required columns.
+    for (const auto* required : {
+        "t", "tag", "hit_rate", "amat",
+        "tot_cycles", "busy_frac"
+    }) {
+        if (!columns.contains(required)) {
+            csv_load_errors_.push_back(
+                "Missing column '" + std::string(required) +
+                "' in " + path
+            );
+            return false;
+        }
+    }
+
+    CacheCsvRun run;
+    run.id = name;
+    run.name = name;
+
+    usize line_number = 1;
+
+    // Read samples.
+    while (std::getline(file, line)) {
+        line_number++;
+
+        if (trim(line).empty())
+            continue;
+
+        auto values = split_csv_line(line);
+
+        if (values.size() != headers.size()) {
+            csv_load_errors_.push_back(
+                "Column count mismatch in " + path +
+                " at line " + std::to_string(line_number)
+            );
+            continue;
+        }
+
+        // Trim all values.
+        for (auto& value : values)
+            value = trim(value);
+
+        CacheCsvSample sample;
+
+        try {
+            sample.t = std::stod(values[columns.at("t")]);
+            sample.tag = values[columns.at("tag")];
+
+            // Parse all numeric columns.
+            for (const auto& [header, index] : columns) {
+                if (header == "t" || header == "tag")
+                    continue;
+
+                sample.metrics[header] = std::stod(values[index]);
+            }
+        }
+        catch (const std::exception&) {
+            csv_load_errors_.push_back(
+                "Invalid numeric value in " + path +
+                " at line " + std::to_string(line_number)
+            );
+            continue;
+        }
+
+        run.samples.push_back(std::move(sample));
+    }
+
+    if (run.samples.empty()) {
+        csv_load_errors_.push_back("No valid samples in " + path);
+        return false;
+    }
+
+    printf("[CSV] Loaded %s: %zu samples\n",
+        name.c_str(), run.samples.size());
+
+    csv_runs_.push_back(std::move(run));
+
+    return true;
+}
+
+void CacheComparison::render_overview() {
+    if (csv_runs_.empty())
+        return;
+
+    if (!ImGui::CollapsingHeader(
+        "CSV Benchmark Comparison",
+        ImGuiTreeNodeFlags_DefaultOpen
+    ))
+        return;
+
+    ImGui::Indent(8.0f);
+
+    // Graph visibility controls.
+    ImGui::Checkbox("Hit Rate", &show_hit_rate_);
+    ImGui::SameLine();
+
+    ImGui::Checkbox("AMAT", &show_latency_);
+    ImGui::SameLine();
+
+    ImGui::Checkbox("Execution Cycles", &show_execution_time_);
+
+    if (show_hit_rate_) {
+        render_csv_metric_graph(
+            "Hit Rate Over Time",
+            "hit_rate",
+            "Hit Rate (%)",
+            100.0,
+			-10.0,
+            110.0
+        );
+    }
+
+    if (show_latency_) {
+        render_csv_metric_graph(
+            "Average Memory Access Time",
+            "amat",
+            "AMAT (cycles/access)",
+			1,
+			-10.0,
+			110.0
+        );
+    }
+
+    if (show_execution_time_) {
+        render_csv_metric_graph(
+            "Total Execution Cycles",
+            "tot_cycles",
+            "Cycles"
+        );
+    }
+
+    // Additional useful graph.
+    render_csv_metric_graph(
+        "Busy Fraction",
+        "busy_frac",
+        "Busy (%)",
+        100.0,
+        -10.0,
+        110.0
+    );
+
+    ImGui::Unindent(8.0f);
+}
+
+void CacheComparison::load_saved_test_cases(
+    const CacheConfig& config,
+    const std::vector<TestCase>& test_cases
+) {
+    for (const auto& tc : test_cases) {
+        add_data_set(config, tc);
+
+        printf(
+            "[Comparison] Loaded saved test case: %s (%zu requests)\n",
+            tc.name.c_str(),
+            tc.req.size()
+        );
+    }
+}
+
+void CacheComparison::load_csv_results(
+    const std::string& directory
+) {
+    csv_runs_.clear();
+    csv_load_errors_.clear();
+
+    for (int i = 1; i <= 4; i++) {
+        const std::string name = "RUN" + std::to_string(i);
+
+        const std::string path =
+            directory + "/" + name + ".csv";
+
+        load_csv_file(path, name);
+    }
+
+    printf("\nLoaded %zu/%d benchmark runs\n",
+        csv_runs_.size(), 4);
+}
+
+void CacheComparison::render_csv_metric_graph(
+    const char* title,
+    const char* metric,
+    const char* y_axis,
+    double scale,
+    double y_min,
+	double y_max
+) {
+    if (csv_runs_.empty())
+        return;
+
+    if (!ImPlot::BeginPlot(title, ImVec2(-1, 240)))
+        return;
+
+    ImPlot::SetupAxes("Time (t)", y_axis);
+
+    if (y_max > 0.0) {
+        ImPlot::SetupAxisLimits(
+            ImAxis_Y1,
+            y_min,
+            y_max,
+            ImGuiCond_Always
+        );
+    }
+
+    for (const auto& run : csv_runs_) {
+        if (run.samples.empty())
+            continue;
+
+        std::vector<double> x;
+        std::vector<double> y;
+
+        x.reserve(run.samples.size());
+        y.reserve(run.samples.size());
+
+        for (const auto& sample : run.samples) {
+            x.push_back(sample.t);
+            y.push_back(sample.get(metric) * scale);
+        }
+
+        ImPlot::PlotLine(
+            run.name.c_str(),
+            x.data(),
+            y.data(),
+            static_cast<int>(x.size())
+        );
+    }
+
+    ImPlot::EndPlot();
+}
+
+

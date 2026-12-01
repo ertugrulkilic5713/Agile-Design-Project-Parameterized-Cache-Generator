@@ -29,6 +29,7 @@ public:
 private:
 	void dark_theme();
 	void update();
+	void render_test_cases();
 	void update_control_panel();
 	void update_config_panel();
 	void update_workload_panel();
@@ -45,6 +46,7 @@ private:
 	std::vector<TestCase> all_test_cases_;
 	usize idx_test_case_;
 	usize current_running_transaction_;
+	usize selected_test_case_ = 0;
 
 	// cache visualizer tab
 	bool running_test_case_;

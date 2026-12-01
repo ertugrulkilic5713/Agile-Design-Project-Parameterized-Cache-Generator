@@ -19,6 +19,10 @@ void StatisticsPanel::apply(const Data::Response& response) {
 	stats_.total_cycles++;
 }
 
+void StatisticsPanel::reset() {
+	stats_ = CacheStats {};
+}
+
 void StatisticsPanel::render() {
 	SectionHeader("Statistics");
 

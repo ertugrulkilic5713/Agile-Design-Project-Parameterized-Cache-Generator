@@ -25,6 +25,7 @@ struct CacheStats {
 class StatisticsPanel {
 public:
 	void render();
+	void reset();
 
 	void apply(const Data::Response& r);
 	void set_stats(const CacheStats& s) { stats_ = s; }

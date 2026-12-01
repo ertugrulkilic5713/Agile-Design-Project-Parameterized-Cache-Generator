@@ -1,9 +1,12 @@
 #include "cache_visual.h"
 #include "../widgets.h"
+
 #include <iostream>
 #include <string>
 #include <bit>
 #include <stdexcept>
+#include <algorithm>
+
 #include "../../data/cache_config.h"
 
 void CacheVisual::configure(const CacheConfig& cache) {
@@ -47,6 +50,7 @@ void CacheVisual::configure(const CacheConfig& cache) {
 
     words_per_line_ = line_bytes_ / word_bytes_;
 
+	cache_write_policy_ = cache.write_policy_;
     index_bits_ = std::countr_zero(
         static_cast<unsigned>(sets_)
     );
@@ -70,6 +74,11 @@ void CacheVisual::configure(const CacheConfig& cache) {
     selected_way_ = -1;
     selected_word_ = -1;
 
+    valid_changed_ = false;
+    dirty_changed_ = false;
+    tag_changed_ = false;
+    word_changed_ = false;
+
     current_response_ = {};
 }
 
@@ -77,7 +86,7 @@ void CacheVisual::apply(
     const Data::Request& request,
     const Data::Response& response
 ) {
-    if (lines_.empty() || response.way >= ways_)
+    if (lines_.empty())
         return;
 
     if (response.way >= ways_) {
@@ -91,8 +100,12 @@ void CacheVisual::apply(
     const u32 offset_mask = line_bytes_ - 1;
 
     const int set = (request.addr >> offset_bits_) & set_mask;
-    const u32 tag = request.addr >> (index_bits_ + offset_bits_);
-    const int word_index = (request.addr & offset_mask) / word_bytes_;
+
+    const u32 tag =
+        request.addr >> (index_bits_ + offset_bits_);
+
+    const int word_index =
+        (request.addr & offset_mask) / word_bytes_;
 
     if (set >= sets_ || word_index >= words_per_line_)
         return;
@@ -104,16 +117,28 @@ void CacheVisual::apply(
     // Snapshot before modifying.
     const bool old_valid = line.valid;
     const bool old_dirty = line.dirty;
-    const u32  old_word  = line.words[word_index];
+    const u32 old_tag = line.tag;
+    const u32 old_word = line.words[word_index];
 
-    // Any miss replaces the line (evicting or filling a cold line).
+    // A miss replaces the selected line.
     if (miss) {
         line.dirty = false;
         std::fill(line.words.begin(), line.words.end(), 0);
     }
 
-    line.valid = true;
-    line.tag = tag;
+	if (miss || !line.valid) {
+		line.valid = true;
+		line.tag = tag;
+	}
+
+	std::cout
+		<< "Addr: 0x" << std::hex << request.addr
+		<< " | Set: " << std::dec << set
+		<< " | Way: " << static_cast<int>(response.way)
+		<< " | Old tag: 0x" << std::hex << line.tag
+		<< " | New tag: 0x" << tag
+		<< " | Miss: " << miss
+		<< '\n';
 
     if (request.operation == Data::Operation::READ) {
         line.words[word_index] = response.data;
@@ -122,6 +147,7 @@ void CacheVisual::apply(
         for (int byte = 0; byte < word_bytes_; ++byte) {
             if (request.mask & (1u << byte)) {
                 const u32 mask = 0xFFu << (byte * 8);
+
                 line.words[word_index] =
                     (line.words[word_index] & ~mask) |
                     (request.data & mask);
@@ -132,13 +158,14 @@ void CacheVisual::apply(
             line.dirty = true;
     }
 
-    selected_set_  = set;
-    selected_way_  = response.way;
+    selected_set_ = set;
+    selected_way_ = response.way;
     selected_word_ = word_index;
 
     valid_changed_ = line.valid != old_valid;
     dirty_changed_ = line.dirty != old_dirty;
-    word_changed_  = line.words[word_index] != old_word;
+    tag_changed_ = line.tag != old_tag;
+    word_changed_ = line.words[word_index] != old_word;
 
     current_response_ = response;
 }
@@ -147,9 +174,13 @@ void CacheVisual::render() {
     if (lines_.empty())
         return;
 
+    // Set + (Valid, Dirty, Tag, Words) for each way.
+    const int column_count =
+        1 + ways_ * (3 + words_per_line_);
+
     if (!ImGui::BeginTable(
         "CacheTable",
-        1 + ways_ * (2 + words_per_line_),
+        column_count,
         ImGuiTableFlags_Borders |
         ImGuiTableFlags_RowBg |
         ImGuiTableFlags_ScrollX |
@@ -159,27 +190,36 @@ void CacheVisual::render() {
         return;
     }
 
-    const bool hit  = (current_response_.status & Data::HIT) != 0;
-    const bool miss = (current_response_.status & Data::MISS) != 0;
+    const bool hit =
+        (current_response_.status & Data::HIT) != 0;
 
-    // Row = one color, column = another.
-    constexpr ImU32 row_color    = IM_COL32(30, 170, 160, 55);   // orange
-    constexpr ImU32 column_color = IM_COL32(30, 170, 160, 55);   // teal
+    const bool miss =
+        (current_response_.status & Data::MISS) != 0;
 
-    // Changed value: red on hit, green on miss (swap here if you want the reverse).
+    constexpr ImU32 row_color =
+        IM_COL32(30, 170, 160, 55);
+
+    constexpr ImU32 column_color =
+        IM_COL32(30, 170, 160, 55);
+
     const ImU32 result_color = hit
-        ? IM_COL32(30, 180, 80, 200)     // hit  -> red
+        ? IM_COL32(30, 180, 80, 200)
         : miss
-            ? IM_COL32(210, 45, 45, 200) // miss -> green
+            ? IM_COL32(210, 45, 45, 200)
             : IM_COL32(65, 125, 180, 160);
 
     ImGui::TableSetupScrollFreeze(1, 1);
+
     ImGui::TableSetupColumn("Set");
 
+    // Column headers.
     for (int way = 0; way < ways_; ++way) {
         const std::string w = "W" + std::to_string(way);
+
         ImGui::TableSetupColumn((w + " Valid").c_str());
         ImGui::TableSetupColumn((w + " Dirty").c_str());
+        ImGui::TableSetupColumn((w + " Tag").c_str());
+
         for (int word = 0; word < words_per_line_; ++word) {
             ImGui::TableSetupColumn(
                 (w + " Word " + std::to_string(word)).c_str()
@@ -189,13 +229,17 @@ void CacheVisual::render() {
 
     ImGui::TableHeadersRow();
 
+    // Cache contents.
     for (int set = 0; set < sets_; ++set) {
         ImGui::TableNextRow();
 
         const bool selected_row = set == selected_set_;
 
         if (selected_row) {
-            ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, row_color);
+            ImGui::TableSetBgColor(
+                ImGuiTableBgTarget_RowBg0,
+                row_color
+            );
         }
 
         ImGui::TableNextColumn();
@@ -203,34 +247,67 @@ void CacheVisual::render() {
 
         for (int way = 0; way < ways_; ++way) {
             const auto& line = lines_[set][way];
-            const bool selected_way = way == selected_way_;
-            const bool selected_line = selected_row && selected_way;
+
+            const bool selected_way =
+                way == selected_way_;
+
+            const bool selected_line =
+                selected_row && selected_way;
 
             // Valid
             ImGui::TableNextColumn();
-            if (selected_line && valid_changed_)
-                ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, result_color);
+
+            if (selected_line && valid_changed_) {
+                ImGui::TableSetBgColor(
+                    ImGuiTableBgTarget_CellBg,
+                    result_color
+                );
+            }
+
             ImGui::Text("%d", line.valid);
 
             // Dirty
             ImGui::TableNextColumn();
-            if (selected_line && dirty_changed_)
-                ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, result_color);
+
+            if (selected_line && dirty_changed_) {
+                ImGui::TableSetBgColor(
+                    ImGuiTableBgTarget_CellBg,
+                    result_color
+                );
+            }
+
             ImGui::Text("%d", line.dirty);
+
+            // Tag
+            ImGui::TableNextColumn();
+
+            if (selected_line && tag_changed_) {
+                ImGui::TableSetBgColor(
+                    ImGuiTableBgTarget_CellBg,
+                    result_color
+                );
+            }
+
+            ImGui::Text("%08X", line.tag);
 
             // Words
             for (int word = 0; word < words_per_line_; ++word) {
                 ImGui::TableNextColumn();
 
-                const bool in_column = selected_way && word == selected_word_;
+                const bool in_column =
+                    selected_way && word == selected_word_;
 
                 if (selected_row && in_column) {
-                    // The accessed word itself.
-                    ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, result_color);
+                    ImGui::TableSetBgColor(
+                        ImGuiTableBgTarget_CellBg,
+                        result_color
+                    );
                 }
                 else if (in_column) {
-                    // Rest of the selected word's column.
-                    ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, column_color);
+                    ImGui::TableSetBgColor(
+                        ImGuiTableBgTarget_CellBg,
+                        column_color
+                    );
                 }
 
                 ImGui::Text("%08X", line.words[word]);
@@ -242,20 +319,29 @@ void CacheVisual::render() {
 }
 
 void CacheVisual::reset() {
-	lines_.clear();
-	sets_ = 0;
-	ways_ = 0;
-	line_bytes_ = 0;
-	word_bytes_ = 0;
-	words_per_line_ = 0;
-	index_bits_ = 0;
-	offset_bits_ = 0;
-	selected_set_ = -1;
-	selected_way_ = -1;
-	selected_word_ = -1;
-	valid_changed_ = false;
-	dirty_changed_ = false;
-	word_changed_ = false;
-	current_response_ = {};
-	cache_write_policy_ = WritePolicy::WriteBack;
+    lines_.clear();
+
+    sets_ = 0;
+    ways_ = 0;
+
+    line_bytes_ = 0;
+    word_bytes_ = 0;
+    words_per_line_ = 0;
+
+    index_bits_ = 0;
+    offset_bits_ = 0;
+
+    selected_set_ = -1;
+    selected_way_ = -1;
+    selected_word_ = -1;
+
+    valid_changed_ = false;
+    dirty_changed_ = false;
+    tag_changed_ = false;
+    word_changed_ = false;
+
+    current_response_ = {};
+
+    cache_write_policy_ = WritePolicy::WriteBack;
 }
+
